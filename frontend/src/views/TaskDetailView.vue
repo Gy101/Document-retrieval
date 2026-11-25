@@ -23,6 +23,9 @@
       </div>
 
       <div class="topbar-right">
+        <el-button v-if="agentRun && task?.status !== 'WAITING_APPROVAL'" class="soft-btn agent-trigger" @click="agentDrawer = true">
+          <el-icon><Cpu /></el-icon> Agent 轨迹
+        </el-button>
         <el-button :loading="refreshing" class="soft-btn" @click="manualRefresh">
           <el-icon><Refresh /></el-icon> 刷新
         </el-button>
@@ -99,6 +102,36 @@
           <div class="side-note">
             差异结果生成后，将在右侧预览中按段落 / 表格单元格精确高亮。
           </div>
+        </div>
+      </div>
+
+      <div v-else-if="task.status === 'WAITING_APPROVAL'" class="approval-wrap">
+        <div class="dc-card approval-page-card">
+          <div class="approval-page-top">
+            <div>
+              <div class="approval-kicker"><span class="pulse"></span> HUMAN IN THE LOOP</div>
+              <h3>校验完成，等待人工确认</h3>
+              <p>
+                Agent 已生成 {{ task.totalDiffCount || 0 }} 条差异（高危 {{ task.highCount || 0 }}、
+                中危 {{ task.middleCount || 0 }}、低危 {{ task.lowCount || 0 }}）。
+                结果尚未写入正式差异记录，请确认后入库。
+              </p>
+            </div>
+            <div class="approval-orbit">
+              <el-icon><Cpu /></el-icon>
+              <span>AGENT</span>
+            </div>
+          </div>
+          <div v-if="task.summary" class="summary-banner approval-summary">
+            <el-icon><MagicStick /></el-icon><span>{{ task.summary }}</span>
+          </div>
+          <AgentRunPanel
+            ref="agentPanelRef"
+            :run="agentRun"
+            :loading="agentLoading"
+            approval-mode
+            @approve="handleApprove"
+          />
         </div>
       </div>
 
@@ -188,18 +221,24 @@
         </div>
       </div>
     </template>
+
+    <el-drawer v-model="agentDrawer" title="Agent 执行轨迹" size="520px" class="agent-drawer">
+      <AgentRunPanel :run="agentRun" :loading="agentLoading" />
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getTaskDetail, getTaskDiffTypes, getTaskDiffs, getTaskMetadata, getTaskProgress } from '@/api/task'
+import { ElMessage } from 'element-plus'
+import { approveAgent, getAgentRun, getTaskDetail, getTaskDiffTypes, getTaskDiffs, getTaskMetadata, getTaskProgress } from '@/api/task'
 import { getTemplateMetadata } from '@/api/template'
 import { formatDateTime, formatDuration, statusMeta } from '@/utils/format'
 import ProgressPanel from '@/components/ProgressPanel.vue'
 import TaskDiffPanel from '@/components/TaskDiffPanel.vue'
 import DocumentPreview from '@/components/DocumentPreview.vue'
+import AgentRunPanel from '@/components/AgentRunPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -214,6 +253,10 @@ const loading = ref(true)
 const refreshing = ref(false)
 const activeDiff = ref(null)
 const diffPanelRef = ref(null)
+const agentRun = ref(null)
+const agentLoading = ref(false)
+const agentDrawer = ref(false)
+const agentPanelRef = ref(null)
 const now = ref(Date.now())
 
 let timer = null
@@ -222,7 +265,7 @@ let alive = true
 let polling = false
 let loadedTemplateCommentKey = ''
 
-const isTerminal = computed(() => ['SUCCESS', 'FAILED', 'DEAD'].includes(task.value?.status))
+const isTerminal = computed(() => ['WAITING_APPROVAL', 'SUCCESS', 'FAILED', 'DEAD'].includes(task.value?.status))
 
 const typeOptions = computed(() => diffTypes.value.length
   ? diffTypes.value
@@ -256,6 +299,10 @@ async function loadDetail(showLoading = false) {
     diffTotal.value = 0
     diffTypes.value = []
     activeDiff.value = null
+    agentRun.value = null
+    if (!['QUEUED', 'RUNNING'].includes(task.value.status)) {
+      loadAgentRun(task.value.id)
+    }
     if (task.value.status === 'SUCCESS') {
       await loadResult()
       if (task.value.templateId) {
@@ -319,6 +366,31 @@ async function loadTemplateComments(templateId) {
   }
 }
 
+async function loadAgentRun(taskId) {
+  agentLoading.value = true
+  try {
+    const run = await getAgentRun(taskId)
+    if (!alive || task.value?.id !== taskId) return
+    agentRun.value = run
+  } catch (e) {
+    if (alive && task.value?.id === taskId) agentRun.value = null
+  } finally {
+    if (alive) agentLoading.value = false
+  }
+}
+
+async function handleApprove({ approved, comment }) {
+  try {
+    await approveAgent(task.value.id, { approved, comment })
+    ElMessage.success(approved ? '审批通过，差异已写入结果' : '已拒绝本次校验结果')
+    agentDrawer.value = false
+    await loadDetail(true)
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || '审批操作失败，请重试')
+    agentPanelRef.value?.resetSubmitting()
+  }
+}
+
 function startPolling() {
   stopPolling()
   timer = setTimeout(poll, 2200)
@@ -348,7 +420,7 @@ async function poll() {
         finishedAt: p.finishedAt || task.value.finishedAt
       }
     }
-    if (['SUCCESS', 'FAILED', 'DEAD'].includes(p.status)) {
+    if (['WAITING_APPROVAL', 'SUCCESS', 'FAILED', 'DEAD'].includes(p.status)) {
       stopPolling()
       await loadDetail(false)
     } else {
@@ -458,6 +530,7 @@ onUnmounted(() => {
 .status-pill.queued { background: #f1f5f9; color: #64748b; }
 .status-pill.running { background: #fffbeb; color: #b45309; }
 .status-pill.success { background: #ecfdf5; color: #0f766e; }
+.status-pill.waiting_approval { background: #fffbeb; color: #b45309; }
 .status-pill.failed, .status-pill.dead { background: #fef2f2; color: #991b1b; }
 
 .sub-line {
@@ -591,6 +664,19 @@ onUnmounted(() => {
 @keyframes dot { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
 
 .side-note { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #e8edf5; font-size: 9.5px; color: #a0aec0; line-height: 1.7; }
+
+.approval-wrap { padding: 16px 0 28px; }
+.approval-page-card { padding: 24px 26px; border-color: #e9e5ff; background: linear-gradient(180deg, #fff, #fdfcff); }
+.approval-page-top { display: flex; justify-content: space-between; gap: 18px; align-items: flex-start; }
+.approval-kicker { display: flex; align-items: center; gap: 7px; font-size: 10px; letter-spacing: .12em; font-weight: 700; color: #6d5ce7; }
+.approval-kicker .pulse { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 0 rgba(245, 158, 11, .45); animation: approvalPulse 1.8s infinite; }
+.approval-page-top h3 { margin: 8px 0 5px; font-size: 20px; color: #182033; }
+.approval-page-top p { margin: 0; max-width: 720px; font-size: 12px; line-height: 1.75; color: #64748b; }
+.approval-orbit { flex: none; width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; align-content: center; gap: 2px; background: linear-gradient(135deg, #5b5bd6, #8b5cf6); color: #fff; box-shadow: 0 10px 26px rgba(91, 91, 214, .3); }
+.approval-orbit .el-icon { font-size: 22px; }
+.approval-orbit span { font-size: 7px; letter-spacing: .14em; opacity: .8; }
+.approval-summary { margin: 16px 0 2px; }
+@keyframes approvalPulse { 0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, .45); } 70% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0); } 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); } }
 
 .failed-wrap { display: flex; justify-content: center; padding: 28px 0; }
 .failed-card {

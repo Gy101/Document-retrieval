@@ -2,13 +2,17 @@ package com.doccheck.check;
 
 import com.doccheck.domain.model.FormatDiff;
 import com.doccheck.parser.model.DocumentMeta;
+import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.util.List;
 
 @Data
 @Builder
+@NoArgsConstructor
+@AllArgsConstructor
 public class CheckOutcome {
 
     private DocumentMeta targetMeta;

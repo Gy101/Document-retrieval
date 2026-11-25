@@ -33,6 +33,15 @@ export function getTaskProgress(id) {
   return request.get(`/tasks/${id}/progress`)
 }
 
+/** Agent 计划/轨迹/审批状态。 */
+export function getAgentRun(id) {
+  return request.get(`/tasks/${id}/agent/run`, { silent: true })
+}
+
+export function approveAgent(id, payload) {
+  return request.post(`/tasks/${id}/agent/approve`, payload)
+}
+
 /** 原始 DOCX：返回 AxiosResponse，data 为 Blob，供 docx-preview 渲染。 */
 export function getTaskDocument(id) {
   return request.get(`/tasks/${id}/document`, {

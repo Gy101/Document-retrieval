@@ -155,6 +155,7 @@ const statusTabs = [
   { label: '全部', value: '' },
   { label: '排队中', value: 'QUEUED' },
   { label: '处理中', value: 'RUNNING' },
+  { label: '待审批', value: 'WAITING_APPROVAL' },
   { label: '成功', value: 'SUCCESS' },
   { label: '失败', value: 'FAILED' },
   { label: '已终止', value: 'DEAD' }
@@ -249,6 +250,7 @@ onUnmounted(() => {
 .tab-dot.QUEUED { background: #94a3b8; }
 .tab-dot.RUNNING { background: #d97706; }
 .tab-dot.SUCCESS { background: #0f9f8f; }
+.tab-dot.WAITING_APPROVAL { background: #d97706; }
 .tab-dot.FAILED, .tab-dot.DEAD { background: #991b1b; }
 .status-tab.active .tab-dot { box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.16); }
 
@@ -337,6 +339,7 @@ onUnmounted(() => {
 .status-pill.queued { background: #f1f5f9; color: #64748b; }
 .status-pill.running { background: #fffbeb; color: #b45309; }
 .status-pill.success { background: #ecfdf5; color: #0f766e; }
+.status-pill.waiting_approval { background: #fffbeb; color: #b45309; }
 .status-pill.failed, .status-pill.dead { background: #fef2f2; color: #991b1b; }
 
 .mini-progress {

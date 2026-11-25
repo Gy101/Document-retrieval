@@ -2,18 +2,24 @@ package com.doccheck.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.doccheck.agent.AgentOrchestrator;
+import com.doccheck.agent.AgentResult;
 import com.doccheck.check.CheckContext;
 import com.doccheck.check.CheckOutcome;
+import com.doccheck.check.ProgressCallback;
 import com.doccheck.common.BizException;
 import com.doccheck.common.PageResult;
 import com.doccheck.common.UserContext;
+import com.doccheck.config.AgentProperties;
 import com.doccheck.domain.dto.*;
+import com.doccheck.domain.entity.AgentRun;
 import com.doccheck.domain.entity.CheckDiff;
 import com.doccheck.domain.entity.CheckTask;
 import com.doccheck.domain.entity.DocTemplate;
 import com.doccheck.domain.enums.Severity;
 import com.doccheck.domain.enums.TaskStatus;
 import com.doccheck.domain.model.FormatDiff;
+import com.doccheck.mapper.AgentRunMapper;
 import com.doccheck.mapper.CheckDiffMapper;
 import com.doccheck.mapper.CheckTaskMapper;
 import com.doccheck.parser.DocxParser;
@@ -64,6 +70,9 @@ public class TaskService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
     private final DocxSecurityValidator securityValidator;
+    private final AgentOrchestrator agentOrchestrator;
+    private final AgentProperties agentProperties;
+    private final AgentRunMapper agentRunMapper;
 
     @Value("${check.queue.max-retries:2}")
     private int maxRetries;
@@ -333,9 +342,19 @@ public class TaskService {
         taskMapper.updateById(running);
         queueService.markStatus(taskId, TaskStatus.RUNNING.name(), 1, "开始校验");
         try {
-            CheckOutcome outcome = runPipeline(task, taskId);
-            persistSuccess(task, outcome, begin);
-            queueService.markStatus(taskId, TaskStatus.SUCCESS.name(), 100, "校验完成");
+            if (agentProperties.isEnabled()) {
+                AgentResult result = runAgent(task, taskId);
+                if (result.approvalRequired()) {
+                    markWaitingApproval(task, result, begin);
+                } else {
+                    persistSuccess(task, result.outcome(), begin);
+                    queueService.markStatus(taskId, TaskStatus.SUCCESS.name(), 100, "校验完成");
+                }
+            } else {
+                CheckOutcome outcome = runPipeline(task, taskId);
+                persistSuccess(task, outcome, begin);
+                queueService.markStatus(taskId, TaskStatus.SUCCESS.name(), 100, "校验完成");
+            }
         } catch (Exception e) {
             log.error("校验任务失败 {}", taskId, e);
             CheckTask current = taskMapper.selectById(taskId);
@@ -381,6 +400,15 @@ public class TaskService {
     }
 
     private CheckOutcome runPipeline(CheckTask task, Long taskId) throws Exception {
+        return pipeline.execute(buildContext(task, taskId), progressCallback(taskId));
+    }
+
+    /** Agent 编排入口：复用同一份上下文，但由 Planner 决定工具集合与顺序。 */
+    private AgentResult runAgent(CheckTask task, Long taskId) throws Exception {
+        return agentOrchestrator.run(buildContext(task, taskId), progressCallback(taskId));
+    }
+
+    private CheckContext buildContext(CheckTask task, Long taskId) throws Exception {
         DocTemplate template = templateService.requireById(task.getTemplateId());
         DocumentMeta templateMeta = loadTemplateMeta(template);
         Path targetPath = storageService.resolve(task.getDocPath());
@@ -388,7 +416,7 @@ public class TaskService {
             throw new BizException(404, "待校验文件已丢失");
         }
         DocumentMeta cachedTargetMeta = loadCachedTargetMeta(task.getDocHash());
-        CheckContext context = CheckContext.builder()
+        return CheckContext.builder()
                 .taskId(taskId)
                 .template(template)
                 .templateMeta(templateMeta)
@@ -397,7 +425,10 @@ public class TaskService {
                 .targetFileName(task.getDocName())
                 .customRules(task.getCustomRules())
                 .build();
-        return pipeline.execute(context, (progress, stage) -> {
+    }
+
+    private ProgressCallback progressCallback(Long taskId) {
+        return (progress, stage) -> {
             int safe = Math.max(1, Math.min(99, progress));
             CheckTask patch = new CheckTask();
             patch.setId(taskId);
@@ -406,7 +437,96 @@ public class TaskService {
             patch.setUpdatedAt(LocalDateTime.now());
             taskMapper.updateById(patch);
             queueService.updateProgress(taskId, safe, stage);
-        });
+        };
+    }
+
+    /**
+     * 达到审批阈值时不落差异，只保存元数据与统计，完整结果暂存在 agent_run。
+     * 这样审批通过后可以原样写库，拒绝则保持未入库状态。
+     */
+    private void markWaitingApproval(CheckTask task, AgentResult result, long begin) throws Exception {
+        CheckOutcome outcome = result.outcome();
+        String documentJson = objectMapper.writeValueAsString(outcome.getTargetMeta());
+        List<FormatDiff> diffs = outcome.getDiffs() == null ? List.of() : outcome.getDiffs();
+        CheckTask waiting = new CheckTask();
+        waiting.setId(task.getId());
+        waiting.setStatus(TaskStatus.WAITING_APPROVAL.name());
+        waiting.setProgress(96);
+        waiting.setStage("等待人工审批");
+        waiting.setSummary(truncate(outcome.getSummary(), 2000));
+        waiting.setTotalDiffCount(diffs.size());
+        waiting.setHighCount(outcome.getHighCount());
+        waiting.setMiddleCount(outcome.getMiddleCount());
+        waiting.setLowCount(outcome.getLowCount());
+        waiting.setDocumentMetadata(documentJson);
+        waiting.setDurationMs(System.currentTimeMillis() - begin);
+        waiting.setUpdatedAt(LocalDateTime.now());
+        waiting.setErrorMessage(null);
+        taskMapper.updateById(waiting);
+        queueService.markStatus(task.getId(), TaskStatus.WAITING_APPROVAL.name(), 96, "等待人工审批");
+    }
+
+    /** 审批通过：把 agent_run 暂存的结果写入差异表；拒绝则终止任务但不落差异。 */
+    public TaskVO approveAgent(Long id, boolean approved, String comment) {
+        CheckTask task = requireOwned(id);
+        if (!TaskStatus.WAITING_APPROVAL.name().equals(task.getStatus())) {
+            if (TaskStatus.SUCCESS.name().equals(task.getStatus())) {
+                return toVO(task);
+            }
+            throw new BizException(409, "任务当前不在等待审批状态");
+        }
+        AgentRun run = agentRunMapper.selectOne(Wrappers.<AgentRun>lambdaQuery()
+                .eq(AgentRun::getTaskId, id).last("limit 1"));
+        if (run == null || !"PENDING".equals(run.getApprovalStatus())) {
+            throw new BizException(409, "未找到待审批的 Agent 结果");
+        }
+        String note = StringUtils.hasText(comment) ? comment.trim() : null;
+        try {
+            if (approved) {
+                CheckOutcome outcome = objectMapper.readValue(run.getPendingResultJson(), CheckOutcome.class);
+                long begin = task.getStartedAt() == null ? System.currentTimeMillis()
+                        : task.getStartedAt().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+                persistSuccess(task, outcome, begin);
+                run.setStatus(com.doccheck.domain.enums.AgentRunStatus.COMPLETED.name());
+                run.setApprovalStatus("APPROVED");
+                run.setApprovalComment(note);
+                run.setPendingResultJson(null);
+                run.setFinishedAt(LocalDateTime.now());
+                run.setUpdatedAt(LocalDateTime.now());
+                agentRunMapper.updateById(run);
+                queueService.markStatus(id, TaskStatus.SUCCESS.name(), 100, "审批通过，校验完成");
+            } else {
+                CheckTask failed = new CheckTask();
+                failed.setId(id);
+                failed.setStatus(TaskStatus.FAILED.name());
+                failed.setProgress(100);
+                failed.setStage("审批未通过");
+                failed.setErrorMessage("人工审批未通过" + (note == null ? "" : "：" + note));
+                // 拒绝后结果不入库，计数同步清零，避免失败页出现“有差异但无明细”的误导。
+                failed.setTotalDiffCount(0);
+                failed.setHighCount(0);
+                failed.setMiddleCount(0);
+                failed.setLowCount(0);
+                failed.setSummary(null);
+                failed.setFinishedAt(LocalDateTime.now());
+                failed.setUpdatedAt(LocalDateTime.now());
+                taskMapper.updateById(failed);
+                run.setStatus(com.doccheck.domain.enums.AgentRunStatus.FAILED.name());
+                run.setApprovalStatus("REJECTED");
+                run.setApprovalComment(note);
+                run.setPendingResultJson(null);
+                run.setErrorMessage("人工审批未通过" + (note == null ? "" : "：" + note));
+                run.setFinishedAt(LocalDateTime.now());
+                run.setUpdatedAt(LocalDateTime.now());
+                agentRunMapper.updateById(run);
+                queueService.markStatus(id, TaskStatus.FAILED.name(), 100, "审批未通过");
+            }
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(500, "审批结果落库失败: " + e.getMessage(), e);
+        }
+        return progress(id);
     }
 
     private DocumentMeta loadTemplateMeta(DocTemplate template) throws Exception {
@@ -553,7 +673,7 @@ public class TaskService {
         taskMapper.updateById(failed);
     }
 
-    private CheckTask requireOwned(Long id) {
+    public CheckTask requireOwned(Long id) {
         CheckTask task = taskMapper.selectById(id);
         if (task == null) {
             throw new BizException(404, "校验任务不存在");

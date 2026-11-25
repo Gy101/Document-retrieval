@@ -3,6 +3,7 @@ package com.doccheck.domain.enums;
 public enum TaskStatus {
     QUEUED("排队中"),
     RUNNING("处理中"),
+    WAITING_APPROVAL("等待审批"),
     SUCCESS("校验成功"),
     FAILED("校验失败"),
     DEAD("已终止");

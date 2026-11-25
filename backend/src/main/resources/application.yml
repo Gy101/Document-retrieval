@@ -135,6 +135,15 @@ check:
     interval-ms: ${CHECK_WATCHDOG_INTERVAL_MS:30000}
     timeout-minutes: ${CHECK_WATCHDOG_TIMEOUT_MINUTES:15}
     batch-size: ${CHECK_WATCHDOG_BATCH_SIZE:20}
+  agent:
+    # 关闭后退回原固定管线，便于灰度和故障回滚
+    enabled: ${CHECK_AGENT_ENABLED:true}
+    max-steps: ${CHECK_AGENT_MAX_STEPS:12}
+    token-budget: ${CHECK_AGENT_TOKEN_BUDGET:120000}
+    require-approval: ${CHECK_AGENT_REQUIRE_APPROVAL:true}
+    approval-high-threshold: ${CHECK_AGENT_APPROVAL_HIGH:10}
+    approval-middle-threshold: ${CHECK_AGENT_APPROVAL_MIDDLE:50}
+    max-plan-rounds: ${CHECK_AGENT_MAX_PLAN_ROUNDS:2}
 
 auth:
   token-ttl-hours: 8

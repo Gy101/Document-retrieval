@@ -19,6 +19,7 @@
 - **结果展示**：按严重等级 / 差异类型 / 关键词筛选；`docx-preview` 渲染原始 DOCX 的 WPS 风格版面，并在页眉、正文、表格、页脚上叠加差异高亮与滚动定位。
 - **自定义检索**：通过外部 YAML 配置关键词 / 正则规则，支持必须出现、禁止出现、正文/表格/页眉/页脚范围与严重等级，保存后自动热加载。
 - **模板生成规则**：可从模板的目录 / 章节结构一键生成 YAML 检索规则，自动生成“必需章节”正则与占位符检查，默认关闭、按需启用。
+- **Agent 编排**：Planner 按模板特征动态选择工具，记录可观察的工具轨迹；高危/中危超过阈值时暂停等待人工审批，审批通过后才写入差异。
 - **演示模式**：`dsh.mock=true` 时无需任何模型密钥即可完整演示。
 - **扩展能力**：策略模式扩展校验维度，模板方法固定主流程；存储层预留 MinIO 实现位。
 
@@ -71,15 +72,14 @@
 1. 模板上传时同步用 POI 解析，元数据写入 `doc_template.metadata_json`，同时记录解析状态。
 2. 待校验文档上传后创建 `check_task`（`QUEUED`），文件落本地磁盘，任务 ID 进入 Redis 队列。
 3. `TaskDispatcher` 定时从 `doccheck:queue` 取任务，`CheckTaskWorker` 在 `checkExecutor` 线程池异步执行。
-4. `AbstractCheckPipeline.execute()` 以模板方法编排固定步骤：
-   - 加载任务与文件；
-   - 解析目标文档（或复用模板缓存）；
-   - 执行本地确定性策略（字符、段落、编号、表格、图片、页面、页眉页脚）与 YAML 文本检索规则；
-   - 调用 DSH 做语义级全量比对；
-   - 合并、归一化、去重、排序；
-   - 事务写入 `check_diff`，更新任务统计与状态；
-   - 全程双写 Redis 进度与数据库状态。
-5. 前端轮询任务进度，成功后用 `docx-preview` 渲染任务原始 DOCX，再按 `anchorPath` 在渲染 DOM 上叠加差异高亮。
+4. 默认由 `AgentOrchestrator` 执行“计划 → 工具 → 观察 → 重规划”：
+   - Planner 按模板特征选择解析、格式策略、YAML 检索、批注和 DSH；
+   - 工具结果写入 `agent_step`，失败作为观察在下一轮重试；
+   - 合并、归一化、去重、排序并统计；
+   - 达到审批阈值时进入 `WAITING_APPROVAL`，暂存完整结果；
+   - 人工通过后事务写入 `check_diff`，拒绝则不入库。
+   `check.agent.enabled=false` 时回退到 `AbstractCheckPipeline` 的固定模板方法管线。
+5. 前端轮询任务进度，等待审批时展示 Agent 计划/轨迹；成功后用 `docx-preview` 渲染任务原始 DOCX，再按 `anchorPath` 在渲染 DOM 上叠加差异高亮。
 
 ---
 
@@ -480,6 +480,8 @@ java -jar target/doc-check-server-1.0.0.jar
 | GET | `/api/tasks/{id}/progress` | 轻量进度查询 |
 | GET | `/api/tasks/{id}/document` | 读取任务原始 DOCX，用于 WPS 风格预览（本人或管理员） |
 | GET | `/api/tasks/{id}/images/{index}` | 读取任务 DOCX 内第 `index` 张图片（受权限保护） |
+| GET | `/api/tasks/{id}/agent/run` | Agent 计划、工具轨迹、预算与审批状态 |
+| POST | `/api/tasks/{id}/agent/approve` | 人工审批：`{ "approved": true, "comment": "..." }`，通过后才写入差异 |
 
 模板图片读取：
 
@@ -495,7 +497,7 @@ java -jar target/doc-check-server-1.0.0.jar
 { "taskId": 3, "taskNo": "DC202611071922470487", "status": "QUEUED", "progress": 0 }
 ```
 
-任务状态：`QUEUED` → `RUNNING` → `SUCCESS` / `FAILED` / `DEAD`。可重试异常会回到 `QUEUED` 并增加 `retry_count`；重试耗尽进入 `DEAD` 并写入死信队列。
+任务状态：`QUEUED` → `RUNNING` → 成功 `SUCCESS` / 失败 `FAILED` / 终止 `DEAD`；开启 Agent 审批且达到阈值时会进入 `WAITING_APPROVAL`，审批通过后才写入差异。可重试异常会回到 `QUEUED` 并增加 `retry_count`；重试耗尽进入 `DEAD` 并写入死信队列。
 
 差异字段：
 
@@ -566,7 +568,11 @@ java -jar target/doc-check-server-1.0.0.jar
 ## 9. 数据库设计
 
 建表脚本：`backend/src/main/resources/db/schema.sql`。
-已有数据库升级：`backend/src/main/resources/db/upgrade-20261111.sql`（新增 `check_task.retry_count` 与 `auth_audit`）。应用启动时 `DatabaseCompatibilityInitializer` 也会幂等检查并补充 `retry_count`；生产环境仍建议显式执行升级脚本。
+已有数据库升级：
+- `backend/src/main/resources/db/upgrade-20261111.sql`：新增 `check_task.retry_count` 与 `auth_audit`；
+- `backend/src/main/resources/db/upgrade-20261125-agent.sql`：新增 `agent_run`、`agent_step`，并扩展任务状态注释。
+
+应用启动时 `DatabaseCompatibilityInitializer` 会幂等检查并补充 `retry_count`；生产环境仍建议显式执行升级脚本。
 
 | 表 | 作用 | 关键字段 |
 |---|---|---|
@@ -575,6 +581,8 @@ java -jar target/doc-check-server-1.0.0.jar
 | `check_task` | 校验任务 | `task_no`、`status`、`retry_count`、`progress`、`stage`、四类差异计数、`document_metadata`、`result_json` |
 | `check_diff` | 差异明细 | `task_id`、`diff_no`、`seq`、`anchor_path`、`severity`、`diff_type`、`template_format`、`actual_format`、`suggestion` |
 | `auth_audit` | 认证审计 | `username`、`ip`、`user_agent`、`action_type`、`success`、`created_at` |
+| `agent_run` | Agent 运行 | `task_id` 唯一、`status`、`plan_json`、`state_json`、`pending_result_json`、`step_count`、`token_budget/token_used`、审批状态与备注 |
+| `agent_step` | 工具轨迹 | `run_id`、`task_id`、`seq`、`tool_name`、`status`、输入/输出摘要、差异数、耗时、估算 token |
 
 主要索引：
 
@@ -588,6 +596,10 @@ java -jar target/doc-check-server-1.0.0.jar
 - `idx_auth_audit_user_time(username, created_at)`
 - `idx_auth_audit_action_time(action_type, created_at)`
 - `idx_auth_audit_ip_time(ip, created_at)`
+- `uk_agent_run_task(task_id)`
+- `idx_agent_run_status(status, updated_at)`
+- `idx_agent_step_run(run_id, seq)`
+- `idx_agent_step_task(task_id, created_at)`
 
 所有业务表使用 `utf8mb4` / `utf8mb4_0900_ai_ci`，并带字段注释；模板与任务使用 `deleted` 逻辑删除。
 
@@ -858,7 +870,7 @@ Word 中大量段落只设置 `pStyle`，缩进、行距、对齐写在样式定
 - **失败重试**：网络超时、429/5xx、临时 IO 异常最多重试 2 次；重试耗尽进入 `DEAD`，同时写入 `doccheck:queue:dead` 死信队列。
 - **上传防护**：校验扩展名与 `PK` 文件头；限制 ZIP entry 数、单 entry 大小、总解压大小与压缩比；同时设置 POI `ZipSecureFile` 阈值。
 - **登录限流与审计**：登录 IP 10 次/分钟、账号 5 次/分钟，注册 IP 5 次/小时；登录、注册、修改密码写入 `auth_audit`，不记录密码与 Token。
-- **自动化测试**：`mvn test` 当前 11 个用例，覆盖 DOCX 安全校验、登录限流、任务终态、文件哈希和实例队列；CI 同时执行后端测试/打包与前端构建。
+- **自动化测试**：`mvn test` 当前 14 个用例，覆盖 DOCX 安全校验、登录限流、任务终态、文件哈希和实例队列；CI 同时执行后端测试/打包与前端构建。
 
 已有数据库升级：
 
@@ -876,7 +888,46 @@ mysql -u doccheck -p doc_format_check < backend/src/main/resources/db/upgrade-20
 - **文件与解析复用**：任务落盘前计算 SHA-256；同指纹文档复用已存文件和 v6 解析元数据，减少重复上传与解析。
 - **详情载荷优化**：默认 `GET /api/tasks/{id}` 使用 light 模式，只返回任务统计；文档元数据和差异通过独立接口懒加载，差异首批 200 条、后台续拉，服务端支持严重等级/类型/关键词过滤。
 - **组件拆分**：批注面板、差异面板、预览样式已分别抽为 `DocumentCommentPanel.vue`、`TaskDiffPanel.vue`、`DocumentPreview.css`；解析器拆出 `DocxFormatSupport.java`、`DocxRunParser.java`、`DocxStyleSupport.java`。当前 `TaskDetailView.vue` 约 720 行、`DocumentPreview.vue` 约 950 行、`DocxParser.java` 约 990 行。
-- **测试**：`mvn test` 当前 11 个用例，覆盖 DOCX 安全、登录限流、任务终态、文件哈希、实例队列。
+- **测试**：`mvn test` 当前 14 个用例，覆盖 DOCX 安全、登录限流、任务终态、文件哈希、实例队列。
+
+---
+
+### 10.14 Agent 编排与人工审批
+
+Agent 层不是另一个黑盒模型，而是在原校验管线上增加可控的“计划—执行—观察—审批”循环，旧管线可通过 `check.agent.enabled=false` 回退。
+
+```text
+任务加载
+  → Planner 根据模板特征选择工具
+  → 执行 ParseDocument / 格式策略 / DSH
+  → 记录 agent_step（输入、观察、差异数、耗时、token）
+  → 工具失败进入观察，必要时补跑/重试
+  → 合并差异并统计
+  → 达到阈值暂停 WAITING_APPROVAL
+  → 人工通过后写入 check_diff；拒绝则不落库
+```
+
+核心设计：
+
+- **动态计划与工具选择**：`AgentPlanner` 只选择模板实际具备的维度，例如有表格才跑 `table-format`，有批注才跑 `template-comment`；有缓存时跳过 `parse_document`，最后始终由 `dsh_compare` 收口。
+- **基于观察的重规划**：工具异常不直接终止任务，而是写入 `agent_step` 的 FAILED 观察；编排器对失败工具进行第二轮重试，并可根据模板批注补跑批注策略。
+- **人工审批**：高危 ≥ 10 或中危 ≥ 50 时任务进入 `WAITING_APPROVAL`，完整结果暂存 `agent_run.pending_result_json`；审批通过才调用 `persistSuccess`，拒绝则任务失败且差异不写入。
+- **状态、轨迹、预算与恢复**：`agent_run.state_json` 保存执行状态，`agent_step` 保存完整工具轨迹；`token_budget`/`maxSteps` 限制单次运行；任务重试时清空旧步骤并复用同一 run。
+- **前端展示**：任务等待审批时显示 `AgentRunPanel`（Planner 计划、工具时间线、审批输入）；成功页通过「Agent 轨迹」抽屉查看，审批结果同步显示在任务状态中。
+
+配置：
+
+```yaml
+check:
+  agent:
+    enabled: true
+    max-steps: 12
+    token-budget: 120000
+    require-approval: true
+    approval-high-threshold: 10
+    approval-middle-threshold: 50
+    max-plan-rounds: 2
+```
 
 ---
 
@@ -891,6 +942,11 @@ mysql -u doccheck -p doc_format_check < backend/src/main/resources/db/upgrade-20
 | `backend/src/main/resources/application-dev.yml` | 开发环境覆盖 |
 | `backend/src/main/resources/db/schema.sql` | 完整建表 SQL |
 | `backend/src/main/resources/db/upgrade-20261111.sql` | 已有数据库升级脚本 |
+| `backend/src/main/resources/db/upgrade-20261125-agent.sql` | Agent 运行/工具轨迹表升级 |
+| `backend/src/main/java/com/doccheck/agent/AgentPlanner.java` | 按模板特征生成工具计划 |
+| `backend/src/main/java/com/doccheck/agent/AgentOrchestrator.java` | 工具执行、观察重规划、审批门与预算 |
+| `backend/src/main/java/com/doccheck/controller/AgentController.java` | Agent 轨迹与审批接口 |
+| `frontend/src/components/AgentRunPanel.vue` | Planner/工具时间线/审批面板 |
 | `backend/src/main/resources/prompts/format-check-system.txt` | 固定系统提示词 |
 | `backend/src/main/java/com/doccheck/parser/DocxFormatSupport.java` | 解析格式换算工具 |
 | `backend/src/main/java/com/doccheck/parser/DocxRunParser.java` | Run 字符格式与字体继承解析 |
