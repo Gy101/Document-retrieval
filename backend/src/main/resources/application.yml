@@ -144,6 +144,8 @@ check:
     approval-high-threshold: ${CHECK_AGENT_APPROVAL_HIGH:10}
     approval-middle-threshold: ${CHECK_AGENT_APPROVAL_MIDDLE:50}
     max-plan-rounds: ${CHECK_AGENT_MAX_PLAN_ROUNDS:2}
+    # Python Agent / MCP 调用 Java 内部工具时使用；生产必须改掉并通过内网访问
+    internal-token: ${AGENT_INTERNAL_TOKEN:dev-internal-token}
 
 auth:
   token-ttl-hours: 8

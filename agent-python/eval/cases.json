@@ -1,0 +1,33 @@
+[
+  {
+    "name": "full-template",
+    "has_rules": true,
+    "template": {
+      "sections": [
+        {
+          "pageSetup": {"widthPt": 595, "heightPt": 842},
+          "blocks": [
+            {"type": "paragraph", "paragraph": {"index": 1, "text": "摘要", "numbering": {"numId": 1}}},
+            {"type": "table", "table": {"rows": []}}
+          ]
+        }
+      ],
+      "comments": [{"id": "1", "text": "摘要 300-600 字"}],
+      "images": [{"index": 1}],
+      "headers": [{"type": "default"}],
+      "footers": [{"type": "default"}]
+    },
+    "must_include": ["search_format_rules", "character-format", "table-format", "template-comment", "dsh_compare"]
+  },
+  {
+    "name": "text-only",
+    "has_rules": false,
+    "template": {
+      "sections": [
+        {"blocks": [{"type": "paragraph", "paragraph": {"index": 1, "text": "正文"}}]}
+      ]
+    },
+    "must_include": ["character-format", "paragraph-format", "dsh_compare"],
+    "must_exclude": ["table-format", "image-format"]
+  }
+]

@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: doc-agent-postgres
+    environment:
+      POSTGRES_DB: doc_agent
+      POSTGRES_USER: docagent
+      POSTGRES_PASSWORD: docagent123
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/rag.sql:/docker-entrypoint-initdb.d/01-rag.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docagent -d doc_agent"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  agent:
+    build: .
+    container_name: doc-agent-harness
+    environment:
+      DOC_AGENT_JAVA_BASE_URL: http://host.docker.internal:8080
+      DOC_AGENT_JAVA_INTERNAL_TOKEN: dev-internal-token
+      DOC_AGENT_VECTOR_STORE: pgvector
+      DOC_AGENT_POSTGRES_DSN: postgresql://docagent:docagent123@postgres:5432/doc_agent
+      DOC_AGENT_EMBEDDING_PROVIDER: hash
+    ports:
+      - "8090:8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

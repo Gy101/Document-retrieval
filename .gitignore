@@ -5,6 +5,17 @@ backend/.project
 backend/.settings/
 .tools/
 
+# ---------- Python Agent ----------
+agent-python/.deps/
+agent-python/.venv/
+agent-python/data/
+agent-python/.pytest_cache/
+agent-python/pytest-cache-files-*/
+agent-python/.tmp/
+agent-python/__pycache__/
+agent-python/**/__pycache__/
+agent-python/.pip-install.log
+
 # ---------- Node ----------
 frontend/node_modules/
 frontend/dist/

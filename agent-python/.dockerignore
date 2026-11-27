@@ -1,0 +1,7 @@
+.deps
+.venv
+__pycache__
+.pytest_cache
+data
+*.log
+.env

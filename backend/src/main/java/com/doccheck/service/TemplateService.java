@@ -159,7 +159,17 @@ public class TemplateService {
 
     /** 获取模板元数据，缓存缺失或解析失败时自动重新解析并回写缓存。 */
     public JsonNode metadata(Long id) {
-        DocTemplate template = requireVisible(id);
+        return readMetadata(requireVisible(id));
+    }
+
+    /**
+     * Agent 内部工具调用入口：不依赖登录用户上下文，只做任务所有权/内部令牌校验。
+     */
+    public JsonNode metadataForAgent(Long id) {
+        return readMetadata(requireById(id));
+    }
+
+    private JsonNode readMetadata(DocTemplate template) {
         if (!StringUtils.hasText(template.getMetadataJson())
                 || "FAILED".equals(template.getParseStatus())
                 || template.getMetadataVersion() == null

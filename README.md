@@ -20,6 +20,7 @@
 - **自定义检索**：通过外部 YAML 配置关键词 / 正则规则，支持必须出现、禁止出现、正文/表格/页眉/页脚范围与严重等级，保存后自动热加载。
 - **模板生成规则**：可从模板的目录 / 章节结构一键生成 YAML 检索规则，自动生成“必需章节”正则与占位符检查，默认关闭、按需启用。
 - **Agent 编排**：Planner 按模板特征动态选择工具，记录可观察的工具轨迹；高危/中危超过阈值时暂停等待人工审批，审批通过后才写入差异。
+- **Python Agent Lab（可选）**：LangGraph Harness 复用 Java 解析/策略/DSH 工具，提供 MCP 工具、RAG 检索、独立运行轨迹、审批门与 pgvector 检索；前端 `/agent-lab` 可直接体验。
 - **演示模式**：`dsh.mock=true` 时无需任何模型密钥即可完整演示。
 - **扩展能力**：策略模式扩展校验维度，模板方法固定主流程；存储层预留 MinIO 实现位。
 
@@ -32,6 +33,7 @@
 | 前端 | Vue 3.5、Vite 5、Element Plus 2.8、Pinia 2、Axios、Vue Router 4、docx-preview 0.4 |
 | 预览 | docx-preview 原版版式渲染（页眉/页脚/表格/图片/分页），DOM 差异锚点叠加 |
 | 后端 | Spring Boot 3.3.5、Java 17、MyBatis-Plus 3.5.7、Spring Async、Actuator |
+| Agent Harness | Python 3.13、FastAPI、LangGraph、MCP、pgvector（可选） |
 | 文档解析 | Apache POI 5.2.5（XWPF / OOXML） |
 | 数据库 | MySQL 8.0（utf8mb4） |
 | 缓存与队列 | Redis 6.2+（推荐 7.x） |
@@ -134,7 +136,14 @@
 │           ├── TemplateManageView.vue
 │           ├── CheckSubmitView.vue
 │           ├── TaskListView.vue
-│           └── TaskDetailView.vue
+│           ├── TaskDetailView.vue
+│           └── AgentLabView.vue           # Python LangGraph Agent Lab
+├── agent-python/                          # 可选 LangGraph Harness
+│   ├── app/agent/                         # plan/execute/reflect/finalize
+│   ├── app/rag/                           # 切块 / Hash 或 pgvector
+│   ├── app/main.py                        # FastAPI
+│   ├── app/mcp_server.py                  # MCP tools
+│   └── deploy/postgres/rag.sql
 ├── docker-compose.yml                     # MySQL 8.0 + Redis 7
 ├── docker/mysql-init/                     # 首次建库后创建 doccheck 账号
 ├── .gitignore
@@ -151,6 +160,7 @@
 | Maven | 3.9+ | 构建后端 |
 | Node.js | 18.18+ / 20+ | Vite 5 要求 |
 | npm | 9+ | 安装前端依赖 |
+| Python | 3.13（可选） | Agent Lab / LangGraph / MCP |
 | MySQL | 8.0 | 使用 `utf8mb4_0900_ai_ci` |
 | Redis | 6.2+，推荐 7.x | 队列、进度、登录 Token |
 | Docker | 可选 | 一键启动 MySQL/Redis |
@@ -245,7 +255,32 @@ npm run dev
 
 Vite 已配置 `/api` 代理到 `http://127.0.0.1:8080`，开发时无需额外处理跨域。
 
-### 6.4 生产构建
+### 6.4 启动 Python Agent Harness（可选）
+
+Agent Lab 需要 Python 3.13 与一个共享的 `AGENT_INTERNAL_TOKEN`。Java 后端已经启动后：
+
+```bash
+cd agent-python
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+
+export DOC_AGENT_JAVA_BASE_URL=http://127.0.0.1:8080
+export DOC_AGENT_JAVA_INTERNAL_TOKEN=dev-internal-token
+uvicorn app.main:app --host 127.0.0.1 --port 8090
+```
+
+如果仓库路径含中文且 Windows 下 `venv` 失败，可使用：
+
+```powershell
+python -m pip install --no-cache-dir --target .deps -r requirements.txt
+$env:PYTHONPATH=".deps;.deps\win32;.deps\win32\lib"
+```
+
+启动后访问 `http://127.0.0.1:5173/agent-lab`。Python 服务的完整说明、MCP 启动方式、pgvector 配置和测试命令见 [agent-python/README.md](agent-python/README.md)。
+
+### 6.5 生产构建
 
 前端：
 
@@ -284,6 +319,14 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_read_timeout 180s;
+    }
+
+    # Optional: Python Agent Harness (Agent Lab)
+    location /agent-api/ {
+        proxy_pass http://127.0.0.1:8090/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 300s;
     }
 }
 ```
@@ -929,6 +972,32 @@ check:
     max-plan-rounds: 2
 ```
 
+### 10.15 Python LangGraph Harness、MCP 与 RAG
+
+Java 校验管线适合稳定、强类型、与 DOCX 紧耦合的格式能力；Python Harness 负责“编排”而非重复解析：
+
+- **工具化 Java 能力**：`/api/internal/tools/parse`、`/templates/{id}/metadata`、`/templates/{id}/knowledge`、`/strategies`、`/compare`，由 `X-Internal-Token` 保护；Python 通过 `JavaClient` 调用，不直接读 DOCX。
+- **LangGraph 循环**：`plan → execute → reflect → finalize`；工具异常作为 FAILED observation，最多重试 `max_plan_rounds` 轮；预算/步数耗尽即收口。
+- **动态计划**：Planner 根据模板的段落、编号、表格、图片、页面、页眉页脚、批注和 YAML 规则选择工具；有 RAG 时才加入 `search_format_rules`，有启用规则时才加入 `yaml-search`。
+- **Human-in-the-loop**：高危/中危超过阈值时 run 进入 `WAITING_APPROVAL`，审批通过后 `COMPLETED`，拒绝后 `REJECTED`；运行状态持久化到 `agent-python/data/runs/{id}.json`，重启后可恢复。
+- **RAG**：将模板批注、YAML 规则、段落和页面设置切块；默认 256 维 HashEmbedder + 内存向量库，零密钥可演示；配置 `DOC_AGENT_VECTOR_STORE=pgvector` 后使用 PostgreSQL `rag_chunk` 表与 HNSW 余弦索引。
+- **MCP**：`validate_document`、`get_run`、`approve_run`、`search_knowledge` 四个工具，可 stdio 或 streamable HTTP 暴露给任意 MCP 客户端。
+- **前端 Agent Lab**：`/agent-lab` 支持模板 ID、DOCX 上传、补充要求、Plan/工具时间线、token 预算、审批与最近运行。
+
+核心接口：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | Harness、Java、向量库状态 |
+| GET | `/api/tools` | 可用工具列表 |
+| POST | `/api/runs` | multipart：`file`、`template_id`、`custom_rules` |
+| GET | `/api/runs` | 最近运行 |
+| GET | `/api/runs/{id}` | 计划、步骤、差异、审批状态 |
+| POST | `/api/runs/{id}/approve` | `{approved, comment}` |
+| DELETE | `/api/runs/{id}` | 删除运行记录 |
+
+环境变量与启动见 [agent-python/README.md](agent-python/README.md)。
+
 ---
 
 ## 11. 关键文件清单
@@ -947,6 +1016,14 @@ check:
 | `backend/src/main/java/com/doccheck/agent/AgentOrchestrator.java` | 工具执行、观察重规划、审批门与预算 |
 | `backend/src/main/java/com/doccheck/controller/AgentController.java` | Agent 轨迹与审批接口 |
 | `frontend/src/components/AgentRunPanel.vue` | Planner/工具时间线/审批面板 |
+| `agent-python/app/agent/graph.py` | Python LangGraph 计划/执行/反思/收口 |
+| `agent-python/app/agent/planner.py` | Python 工具选择与预算裁剪 |
+| `agent-python/app/service.py` | 运行生命周期、审批与恢复 |
+| `agent-python/app/mcp_server.py` | MCP 工具服务 |
+| `agent-python/app/rag/` | 切块、Hash/OpenAI 向量、Memory/pgvector |
+| `agent-python/app/main.py` | FastAPI Agent API |
+| `frontend/src/views/AgentLabView.vue` | Agent Lab 页面 |
+| `frontend/src/api/agentLab.js` | Agent Lab API 客户端 |
 | `backend/src/main/resources/prompts/format-check-system.txt` | 固定系统提示词 |
 | `backend/src/main/java/com/doccheck/parser/DocxFormatSupport.java` | 解析格式换算工具 |
 | `backend/src/main/java/com/doccheck/parser/DocxRunParser.java` | Run 字符格式与字体继承解析 |
@@ -1003,7 +1080,9 @@ check:
 
 - 后端 `mvn package -DskipTests`：**BUILD SUCCESS**
 - 产物：`backend/target/doc-check-server-1.0.0.jar`，约 60.6 MB
-- 前端 `npm run build`：**成功**，1702 modules transformed，产物 `frontend/dist`
+- 前端 `npm run build`：**成功**，1709 modules transformed，产物 `frontend/dist`
+- Python Agent `pytest`：**10 passed**
+- Python Agent E2E：Java 8080 + Python 8090 + MySQL 3307，`target.docx` 生成 15 条差异（8 高 / 7 中 / 0 低），7 个工具步骤，token 760；审批阈值调低后进入 `WAITING_APPROVAL`，通过后 `COMPLETED`
 - `GET /api/health`：`UP`
 - 登录 `admin/admin123`：成功
 - 模板上传：`parseStatus=SUCCESS`，解析出 4 个正文段落、1 个表格

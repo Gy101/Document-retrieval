@@ -37,6 +37,12 @@ const routes = [
         meta: { title: '任务记录', eyebrow: 'Audit History' }
       },
       {
+        path: 'agent-lab',
+        name: 'agent-lab',
+        component: () => import('@/views/AgentLabView.vue'),
+        meta: { title: 'Agent Lab', eyebrow: 'LangGraph Harness' }
+      },
+      {
         path: 'tasks/:id',
         name: 'task-detail',
         component: () => import('@/views/TaskDetailView.vue'),

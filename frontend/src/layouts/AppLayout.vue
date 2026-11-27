@@ -97,6 +97,7 @@ const navItems = [
   { path: '/templates', label: '模板库', icon: 'Files', match: '/templates' },
   { path: '/submit', label: '新建校验', icon: 'CirclePlus', match: '/submit' },
   { path: '/tasks', label: '任务记录', icon: 'DataLine', match: '/tasks' },
+  { path: '/agent-lab', label: 'Agent Lab', icon: 'MagicStick', match: '/agent-lab' },
   { path: '/profile', label: '个人中心', icon: 'User', match: '/profile' }
 ]
 
