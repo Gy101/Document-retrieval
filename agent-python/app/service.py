@@ -8,6 +8,7 @@ from typing import Any
 from app.agent.graph import AgentGraph
 from app.agent.tools import ToolRegistry
 from app.config import Settings
+from app.llm.client import LLMClient
 from app.models import RunRecord, RunStatus
 from app.rag.service import RAGService
 from app.store import RunStore
@@ -23,7 +24,8 @@ class AgentService:
         self.java = JavaClient(settings)
         self.rag = RAGService(settings)
         self.registry = ToolRegistry(self.java, self.rag)
-        self.graph = AgentGraph(settings, self.store, self.registry)
+        self.llm = LLMClient(settings)
+        self.graph = AgentGraph(settings, self.store, self.registry, self.llm)
 
     async def create_run(
         self,

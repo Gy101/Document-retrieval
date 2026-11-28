@@ -7,7 +7,7 @@
           <div class="card-head">
             <span>发起一次 Agent 校验</span>
             <el-tag :type="health ? 'success' : 'info'" effect="plain" size="small">
-              {{ health ? `UP · ${health.vectorStore}` : '未连接' }}
+              {{ health ? `UP · ${health.llm?.model || health.vectorStore}` : '未连接' }}
             </el-tag>
           </div>
         </template>
@@ -65,10 +65,36 @@
           </div>
 
           <div v-if="run.plan?.rationale" class="plan-box">
-            <div class="section-label">Planner 计划</div>
+            <div class="section-label">
+              Planner 计划
+              <el-tag size="small" :type="run.plan.source === 'llm' ? 'success' : 'info'" effect="plain">
+                {{ run.plan.source || 'rule' }}
+              </el-tag>
+              <code v-if="run.plan.model" class="model-name">{{ run.plan.model }}</code>
+            </div>
             <p>{{ run.plan.rationale }}</p>
             <div class="tool-chips">
               <el-tag v-for="tool in run.plan.tools || []" :key="tool" size="small" effect="plain">{{ tool }}</el-tag>
+            </div>
+          </div>
+
+          <div v-if="run.decisions?.length" class="decision-box">
+            <div class="section-label">LLM 决策轨迹</div>
+            <div v-for="(decision, index) in run.decisions" :key="index" class="decision-row">
+              <span class="decision-index">{{ index + 1 }}</span>
+              <div class="decision-main">
+                <div class="decision-top">
+                  <strong>{{ decision.phase === 'plan' ? '规划' : '下一步' }}</strong>
+                  <el-tag size="small" :type="decision.source?.includes('llm') ? 'success' : 'info'" effect="plain">
+                    {{ decision.source }}
+                  </el-tag>
+                  <span v-if="decision.tool" class="decision-tool">{{ decision.tool }}</span>
+                  <span class="decision-tokens">
+                    {{ (decision.promptTokens || 0) + (decision.completionTokens || 0) }} tok
+                  </span>
+                </div>
+                <p>{{ decision.reason || '—' }}</p>
+              </div>
             </div>
           </div>
 
@@ -350,6 +376,9 @@ onBeforeUnmount(stopPolling)
   margin-bottom: 16px;
 }
 .section-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--dc-primary);
@@ -368,6 +397,62 @@ onBeforeUnmount(stopPolling)
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+.model-name {
+  margin-left: 8px;
+  font-size: 10px;
+  color: #7c3aed;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.decision-box {
+  background: #f7fbff;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+.decision-row {
+  display: flex;
+  gap: 9px;
+  padding: 8px 0;
+  border-top: 1px dashed #dbeafe;
+}
+.decision-row:first-of-type { border-top: 0; }
+.decision-index {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: #2563eb;
+  color: #fff;
+  font-size: 10px;
+}
+.decision-main { flex: 1; min-width: 0; }
+.decision-top {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #334155;
+}
+.decision-tool {
+  font-family: ui-monospace, Consolas, monospace;
+  color: #7c3aed;
+  background: #f5f3ff;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.decision-tokens { margin-left: auto; color: #94a3b8; font-size: 10px; }
+.decision-main p {
+  margin: 4px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.55;
 }
 .steps {
   margin-bottom: 16px;

@@ -977,9 +977,11 @@ check:
 Java 校验管线适合稳定、强类型、与 DOCX 紧耦合的格式能力；Python Harness 负责“编排”而非重复解析：
 
 - **工具化 Java 能力**：`/api/internal/tools/parse`、`/templates/{id}/metadata`、`/templates/{id}/knowledge`、`/strategies`、`/compare`，由 `X-Internal-Token` 保护；Python 通过 `JavaClient` 调用，不直接读 DOCX。
-- **LangGraph 循环**：`plan → execute → reflect → finalize`；工具异常作为 FAILED observation，最多重试 `max_plan_rounds` 轮；预算/步数耗尽即收口。
-- **动态计划**：Planner 根据模板的段落、编号、表格、图片、页面、页眉页脚、批注和 YAML 规则选择工具；有 RAG 时才加入 `search_format_rules`，有启用规则时才加入 `yaml-search`。
+- **LLM 驱动的 LangGraph 循环**：`plan → decide → execute → decide → finalize`；Planner 和 Reflector 都优先调用 LLM，失败时回退规则；工具异常作为 FAILED observation，最多重试 `max_plan_rounds` 轮；预算/步数耗尽即收口。
+- **动态计划 + 覆盖守卫**：LLM 根据模板的段落、编号、表格、图片、页面、页眉页脚、批注和 YAML 规则选择工具；`apply_coverage` 会补齐模型漏选的结构化本地检查，并在计划来源标注 `llm+guardrail`，避免“模型漏看导致漏检”。
+- **观察驱动重规划**：默认用 checkpoint 模式（执行完计划内工具或出现失败后反思一次），适配免费模型 45 秒/次的匿名限流；`DOC_AGENT_LLM_REFLECT_EVERY_STEP=true` 时每步都询问 LLM（适合 DeepSeek/Ollama）。
 - **Human-in-the-loop**：高危/中危超过阈值时 run 进入 `WAITING_APPROVAL`，审批通过后 `COMPLETED`，拒绝后 `REJECTED`；运行状态持久化到 `agent-python/data/runs/{id}.json`，重启后可恢复。
+- **LLM Provider**：默认 Pollinations OpenAI 兼容端点（`https://text.pollinations.ai/openai`，`openai-fast`，无需 API Key，匿名限流约 1 次/45 秒）；生产可切换 DeepSeek、豆包 Ark 或本地 Ollama。免费公共代理只适合演示，不要上传敏感文档。
 - **RAG**：将模板批注、YAML 规则、段落和页面设置切块；默认 256 维 HashEmbedder + 内存向量库，零密钥可演示；配置 `DOC_AGENT_VECTOR_STORE=pgvector` 后使用 PostgreSQL `rag_chunk` 表与 HNSW 余弦索引。
 - **MCP**：`validate_document`、`get_run`、`approve_run`、`search_knowledge` 四个工具，可 stdio 或 streamable HTTP 暴露给任意 MCP 客户端。
 - **前端 Agent Lab**：`/agent-lab` 支持模板 ID、DOCX 上传、补充要求、Plan/工具时间线、token 预算、审批与最近运行。
@@ -1017,7 +1019,8 @@ Java 校验管线适合稳定、强类型、与 DOCX 紧耦合的格式能力；
 | `backend/src/main/java/com/doccheck/controller/AgentController.java` | Agent 轨迹与审批接口 |
 | `frontend/src/components/AgentRunPanel.vue` | Planner/工具时间线/审批面板 |
 | `agent-python/app/agent/graph.py` | Python LangGraph 计划/执行/反思/收口 |
-| `agent-python/app/agent/planner.py` | Python 工具选择与预算裁剪 |
+| `agent-python/app/agent/planner.py` | LLM/规则规划、反思提示与结构覆盖 |
+| `agent-python/app/llm/client.py` | OpenAI 兼容客户端、JSON 提取、限速重试 |
 | `agent-python/app/service.py` | 运行生命周期、审批与恢复 |
 | `agent-python/app/mcp_server.py` | MCP 工具服务 |
 | `agent-python/app/rag/` | 切块、Hash/OpenAI 向量、Memory/pgvector |
@@ -1081,8 +1084,8 @@ Java 校验管线适合稳定、强类型、与 DOCX 紧耦合的格式能力；
 - 后端 `mvn package -DskipTests`：**BUILD SUCCESS**
 - 产物：`backend/target/doc-check-server-1.0.0.jar`，约 60.6 MB
 - 前端 `npm run build`：**成功**，1709 modules transformed，产物 `frontend/dist`
-- Python Agent `pytest`：**10 passed**
-- Python Agent E2E：Java 8080 + Python 8090 + MySQL 3307，`target.docx` 生成 15 条差异（8 高 / 7 中 / 0 低），7 个工具步骤，token 760；审批阈值调低后进入 `WAITING_APPROVAL`，通过后 `COMPLETED`
+- Python Agent `pytest`：**13 passed**（含 LLM 计划解析、覆盖补齐和 checkpoint 反思）
+- Python Agent E2E：Java 8080 + Python 8090 + MySQL 3307，LLM Planner 生成 6 个工具步骤（结构覆盖补齐后），真实 LLM Reflect 返回 `llm-finish`，生成 15 条差异（8 高 / 7 中 / 0 低），token 2484；审批阈值调低后进入 `WAITING_APPROVAL`，通过后 `COMPLETED`
 - `GET /api/health`：`UP`
 - 登录 `admin/admin123`：成功
 - 模板上传：`parseStatus=SUCCESS`，解析出 4 个正文段落、1 个表格

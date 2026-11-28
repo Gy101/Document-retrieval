@@ -45,6 +45,13 @@ async def health() -> dict:
         "java": settings.java_base_url,
         "vectorStore": settings.vector_store,
         "embedding": settings.embedding_provider,
+        "llm": {
+            "enabled": settings.llm_enabled,
+            "provider": settings.llm_provider,
+            "model": settings.llm_model,
+            "planner": settings.llm_planner_enabled,
+            "reflect": settings.llm_reflect_enabled,
+        },
         "runs": len(service.list(100)),
     }
 

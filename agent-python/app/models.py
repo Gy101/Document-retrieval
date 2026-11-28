@@ -45,6 +45,7 @@ class RunRecord(BaseModel):
     custom_rules: str = ""
     status: RunStatus = RunStatus.RUNNING
     plan: dict[str, Any] = Field(default_factory=dict)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
     steps: list[AgentStep] = Field(default_factory=list)
     observations: list[str] = Field(default_factory=list)
     diffs: list[dict[str, Any]] = Field(default_factory=list)
@@ -53,6 +54,7 @@ class RunRecord(BaseModel):
     middle_count: int = 0
     low_count: int = 0
     token_used: int = 0
+    llm_tokens: int = 0
     token_budget: int = 0
     approval_required: bool = False
     approval_reason: str = ""

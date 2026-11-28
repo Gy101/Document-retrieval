@@ -2,8 +2,9 @@
 
 Python **LangGraph** harness that wraps the existing Java document engine as tools. It adds:
 
-- dynamic planning and tool selection;
-- observation-driven replanning / one-round retry;
+- LLM-driven planning and tool selection (rule planner as fallback);
+- LLM reflection over tool observations, with one checkpoint reflection by default;
+- structural coverage guardrail so an LLM omission cannot skip local checks;
 - human-in-the-loop approval;
 - persistent run state, step trace, token budget and restart recovery;
 - MCP tools and an optional pgvector retrieval index over template comments,
@@ -18,12 +19,14 @@ re-implement DOCX parsing or format strategies.
 Vue Agent Lab (5173)
         │ /agent-api
         ▼
-FastAPI Harness (8090) ── LangGraph ── Planner / ToolRegistry / Approval
+FastAPI Harness (8090) ── LangGraph ── LLM Planner / Reflector
         │                         │
         │ X-Internal-Token        │ Memory or pgvector RAG
         ▼                         ▼
 Java internal tools (8080)     template comments / rules / paragraphs
   parse / metadata / strategy / compare
+        │
+        └── OpenAI-compatible LLM (Pollinations / DeepSeek / Ark / Ollama)
 ```
 
 The Java process must be running with the same `AGENT_INTERNAL_TOKEN` as Python
@@ -68,7 +71,26 @@ DOC_AGENT_JAVA_INTERNAL_TOKEN=dev-internal-token
 DOC_AGENT_VECTOR_STORE=memory
 DOC_AGENT_APPROVAL_HIGH_THRESHOLD=10
 DOC_AGENT_APPROVAL_MIDDLE_THRESHOLD=50
+
+# Free default: Pollinations OpenAI-compatible endpoint, no API key.
+DOC_AGENT_LLM_ENABLED=true
+DOC_AGENT_LLM_PLANNER_ENABLED=true
+DOC_AGENT_LLM_REFLECT_ENABLED=true
+DOC_AGENT_LLM_PROVIDER=pollinations
+DOC_AGENT_LLM_BASE_URL=https://text.pollinations.ai/openai
+DOC_AGENT_LLM_MODEL=openai-fast
+DOC_AGENT_LLM_API_KEY=
+# Anonymous free tier: about one reply every 45 seconds per IP.
+DOC_AGENT_LLM_MIN_INTERVAL_SECONDS=46
+# false = one reflection after the plan/failure; true = reflect every step.
+DOC_AGENT_LLM_REFLECT_EVERY_STEP=false
 ```
+
+The public Pollinations endpoint is a demo convenience, not a production
+privacy boundary. Switch `DOC_AGENT_LLM_BASE_URL`/`MODEL`/`API_KEY` to DeepSeek,
+Ark or a local Ollama endpoint before sending real documents, and set
+`DOC_AGENT_LLM_REFLECT_EVERY_STEP=true` when the provider has no tight rate
+limit.
 
 For pgvector:
 
@@ -111,8 +133,9 @@ MCP tools: `validate_document`, `get_run`, `approve_run`, `search_knowledge`.
 pytest -q -p no:cacheprovider
 ```
 
-The suite covers planner selection (including YAML rules independent from RAG),
-diff normalization, RAG retrieval, approval threshold, and failed-tool retry.
+The suite (13 tests) covers LLM plan parsing, structural coverage, LLM checkpoint
+reflection, planner selection (including YAML rules independent from RAG), diff
+normalization, RAG retrieval, approval threshold, and failed-tool retry.
 
 ## 7. Docker Compose
 
@@ -127,8 +150,9 @@ already be reachable from the container at `host.docker.internal:8080`.
 
 | File | Purpose |
 |---|---|
-| `app/agent/graph.py` | LangGraph plan → execute → reflect → finalize |
-| `app/agent/planner.py` | template-aware tool selection |
+| `app/agent/graph.py` | LangGraph plan → decide → execute → decide → finalize |
+| `app/agent/planner.py` | LLM/rule planning, reflection prompts, coverage guard |
+| `app/llm/client.py` | OpenAI-compatible client, JSON extraction, pacing/retry |
 | `app/agent/tools.py` | Java tool registry and failure observations |
 | `app/service.py` | upload, run lifecycle, approval, recovery |
 | `app/main.py` | FastAPI routes |
